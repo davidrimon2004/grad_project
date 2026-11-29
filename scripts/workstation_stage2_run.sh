@@ -209,7 +209,10 @@ do_cache() {
     echo "   FINETUNE_DATA_BASE: ${FINETUNE_DATA_BASE}"
     echo "============================================================"
     bash "${PROJECT_ROOT}/scripts/precompute_hdd_cache.sh" finetune_all \
-        2>&1 | tee "${LOG_DIR}/finetune_cache.log"
+        2>&1 | tee -a "${LOG_DIR}/finetune_cache.log"
+    if [ -f "${CACHE_OUT}/finetune_image_index.json" ] && [ -f "${CACHE_OUT}/finetune_text_index.json" ]; then
+        date > "${CACHE_OUT}/.finetune_cache_complete"
+    fi
     ls -lh "${CACHE_OUT}"/finetune_* "${CACHE_OUT}/subsets"/llava_image_tune_* 2>/dev/null || true
 }
 
@@ -245,6 +248,9 @@ do_train() {
 
     bash "${PROJECT_ROOT}/scripts/v1_5/finetune_lora.sh" \
         2>&1 | tee -a "${LOG_DIR}/finetune_lora.log"
+    if [ -f "${OUTPUT_DIR}/non_lora_trainables.bin" ]; then
+        date > "${OUTPUT_DIR}/completed.flag"
+    fi
 }
 
 do_eval() {
@@ -256,6 +262,9 @@ do_eval() {
         bash "${PROJECT_ROOT}/scripts/v1_5/eval/eval_stage2_ablation.sh" \
         "${ckpt_dir}" "${run_tag}" \
         2>&1 | tee "${LOG_DIR}/eval_${run_tag}.log"
+    if [ "${ckpt_dir}" = "${OUTPUT_DIR}" ]; then
+        date > "${OUTPUT_DIR}/eval_completed.flag"
+    fi
 }
 
 do_status() {
@@ -284,6 +293,12 @@ do_status() {
         tail -n 10 "${LOG_DIR}/finetune_lora_status.txt" || true
         echo ""
     fi
+    echo "=== Stage 2 Auto-Resume Service (systemd --user) ==="
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl --user is-enabled videollava-stage2-finetune.service 2>/dev/null || echo "  (not enabled)"
+        systemctl --user is-active videollava-stage2-finetune.service 2>/dev/null || echo "  (not active)"
+    fi
+    echo ""
     echo "=== Archived Weight-Only Milestones (${OUTPUT_DIR}/milestones) ==="
     ls -lh "${OUTPUT_DIR}/milestones" 2>/dev/null || echo "  (none yet)"
 }
@@ -301,6 +316,9 @@ case "${MODE}" in
     eval)
         do_eval ${ARGS[@]+"${ARGS[@]}"}
         ;;
+    autostart)
+        bash "${PROJECT_ROOT}/scripts/install_stage2_autostart.sh"
+        ;;
     all)
         do_sync
         do_cache
@@ -311,7 +329,7 @@ case "${MODE}" in
         do_status
         ;;
     *)
-        echo "Usage: $0 {all [--bg]|sync|cache|train [--bg]|eval [ckpt_dir] [run_tag]|status}"
+        echo "Usage: $0 {all [--bg]|sync|cache|train [--bg]|eval [ckpt_dir] [run_tag]|autostart|status}"
         exit 1
         ;;
 esac

@@ -1667,11 +1667,29 @@ def train():
                 if _orig_ds_load2 is not None:
                     _ds_mod.deepspeed_load_checkpoint = _orig_ds_load2
     elif valid_resume_ckpts:
-        # Full-model / LoRA checkpoints with DeepSpeed state — standard resume (sorted numerically by step)
-        latest_ckpt = max(
-            valid_resume_ckpts,
-            key=lambda p: int(p.name.split("-")[1]) if len(p.name.split("-")) > 1 and p.name.split("-")[1].isdigit() else 0,
-        )
+        # Full-model / LoRA checkpoints with DeepSpeed state — standard resume (sorted numerically by step).
+        # Guard against power-cut half-written checkpoints: for LoRA + DeepSpeed, prefer checkpoints that
+        # have BOTH DeepSpeed shards (global_step*) AND non_lora_trainables.bin (written last in _save_checkpoint).
+        def _ckpt_step(p):
+            return int(p.name.split("-")[1]) if len(p.name.split("-")) > 1 and p.name.split("-")[1].isdigit() else 0
+
+        candidate_ckpts = valid_resume_ckpts
+        if training_args.lora_enable and getattr(training_args, "deepspeed", None):
+            complete_lora_ckpts = [
+                c for c in valid_resume_ckpts
+                if any(c.glob("global_step*")) and (c / "non_lora_trainables.bin").exists()
+            ]
+            if complete_lora_ckpts:
+                skipped = [c.name for c in valid_resume_ckpts if c not in complete_lora_ckpts]
+                if skipped:
+                    rank0_print(f"[WARN] Ignoring incomplete checkpoint(s) lacking DeepSpeed shards or non_lora_trainables.bin: {skipped}")
+                candidate_ckpts = complete_lora_ckpts
+            else:
+                ds_ckpts = [c for c in valid_resume_ckpts if any(c.glob("global_step*"))]
+                if ds_ckpts:
+                    candidate_ckpts = ds_ckpts
+
+        latest_ckpt = max(candidate_ckpts, key=_ckpt_step)
         rank0_print(f"[INFO] Resuming training from checkpoint: {latest_ckpt}")
         trainer.train(resume_from_checkpoint=str(latest_ckpt))
     elif ckpts:

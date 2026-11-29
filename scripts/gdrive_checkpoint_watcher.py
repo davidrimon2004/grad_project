@@ -37,10 +37,12 @@ DEFAULT_LOG_FILES = [
     "/home/aitech/pretrain_status.txt",
     "/home/aitech/precompute_embeddings.log",
     "/home/aitech/boot_resume.log",
+    "/home/aitech/stage2_boot_resume.log",
     "/home/aitech/finetune_lora_log.txt",
     "/home/aitech/finetune_lora_status.txt",
     "/home/aitech/hdd/pretrain_logs/pretrain_status.txt",
     "/home/aitech/hdd/finetune_logs/finetune_lora_status.txt",
+    "/home/aitech/hdd/finetune_logs/stage2_boot_resume.log",
 ]
 
 # Giant DeepSpeed / optimizer state shards that do not need to be mirrored to Drive
@@ -449,8 +451,17 @@ def watch_loop(
                 rclone_upload(rclone_bin, status_snapshot, f"{remote_base}/logs", retries=2, bwlimit=bwlimit)
             except Exception as exc:
                 log(f"WARN failed to sync live_status.txt: {exc}")
+            snap_dir = Path.home() / ".cache" / "log_snapshots"
+            snap_dir.mkdir(parents=True, exist_ok=True)
             for lp in _collect_log_files(watch_root):
-                rclone_upload(rclone_bin, lp, f"{remote_base}/logs", retries=2, bwlimit=bwlimit)
+                try:
+                    # Copy live-growing log to a static snapshot so rclone never fails with
+                    # "source file is being updated" / MD5 mismatch while training writes to it.
+                    snap_path = snap_dir / lp.name
+                    shutil.copy2(str(lp), str(snap_path))
+                    rclone_upload(rclone_bin, snap_path, f"{remote_base}/logs", retries=2, bwlimit=bwlimit)
+                except Exception as exc:
+                    log(f"WARN failed to snapshot/upload log {lp}: {exc}")
             last_log_sync = time.time()
 
         for _ in range(int(max(1, interval))):
