@@ -41,7 +41,10 @@ DEFAULT_LOG_FILES = [
     "/home/aitech/finetune_lora_log.txt",
     "/home/aitech/finetune_lora_status.txt",
     "/home/aitech/hdd/pretrain_logs/pretrain_status.txt",
+    "/home/aitech/hdd/finetune_logs/finetune_cache.log",
+    "/home/aitech/hdd/finetune_logs/finetune_lora.log",
     "/home/aitech/hdd/finetune_logs/finetune_lora_status.txt",
+    "/home/aitech/hdd/finetune_logs/workstation_stage2_all.log",
     "/home/aitech/hdd/finetune_logs/stage2_boot_resume.log",
 ]
 
