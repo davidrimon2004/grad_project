@@ -142,6 +142,53 @@ def _maybe_async_upload_checkpoint_to_gdrive(
         logger.warning(f"[GDriveSync] Failed to spawn background upload: {exc}")
 
 
+_STAGE2_MILESTONE_FILES = (
+    "adapter_model.safetensors",
+    "adapter_model.bin",
+    "adapter_config.json",
+    "non_lora_trainables.bin",
+    "config.json",
+    "trainer_state.json",
+)
+
+
+def _archive_stage2_milestone_checkpoint(
+    checkpoint_dir: str,
+    run_dir: str,
+    global_step: int,
+) -> None:
+    """
+    Archive compact weight-only Stage 2 LoRA milestone checkpoints (skipping
+    DeepSpeed optimizer/zero shards) when ARCHIVE_MILESTONE_EVERY > 0.
+    """
+    try:
+        archive_every = int(os.environ.get("ARCHIVE_MILESTONE_EVERY", "0") or 0)
+    except ValueError:
+        archive_every = 0
+    if archive_every <= 0 or global_step <= 0 or (global_step % archive_every) != 0:
+        return
+
+    milestone_root = os.environ.get("MILESTONE_DIR", "").strip() or os.path.join(run_dir, "milestones")
+    dst_dir = os.path.join(milestone_root, f"checkpoint-{global_step}")
+    os.makedirs(dst_dir, exist_ok=True)
+
+    copied = 0
+    total_bytes = 0
+    for fname in _STAGE2_MILESTONE_FILES:
+        src = os.path.join(checkpoint_dir, fname)
+        if os.path.isfile(src):
+            dst = os.path.join(dst_dir, fname)
+            shutil.copy2(src, dst)
+            copied += 1
+            total_bytes += os.path.getsize(dst)
+
+    if copied > 0:
+        logger.info(
+            f"[Milestone] Archived {copied} weight-only files ({total_bytes / (1024 * 1024):.1f} MB) "
+            f"to {dst_dir}"
+        )
+
+
 def get_mm_adapter_state_maybe_zero_3(named_params, keys_to_match):
     to_return = {k: t for k, t in named_params if any(key_match in k for key_match in keys_to_match)}
     to_return = {k: maybe_zero_3(v, ignore_status=True, name=k).cpu() for k, v in to_return.items()}
@@ -524,6 +571,7 @@ class LLaVATrainer(Trainer):
                         f"[Checkpoint] Saved Stage 2 LoRA config.json + non_lora_trainables.bin "
                         f"({len(non_lora_state_dict)} tensors) to {output_dir}"
                     )
+                    _archive_stage2_milestone_checkpoint(output_dir, run_dir, self.state.global_step)
 
                 if is_dist:
                     torch.distributed.barrier()

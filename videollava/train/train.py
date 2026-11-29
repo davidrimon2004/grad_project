@@ -173,6 +173,7 @@ class ModelArguments:
     image_tower: Optional[str] = field(default=None)
     video_tower: Optional[str] = field(default=None)
     mha_fusion_heads: int = field(default=8)
+    require_early_fusion_weights: bool = field(default=False)
     # ===================================================================
 
 @dataclass
@@ -839,6 +840,7 @@ class LazySupervisedDataset(Dataset):
         self._embed_image_h5_name: Optional[str] = None
         self._embed_video_h5_name: Optional[str] = None
         self._embed_text_h5_name: Optional[str] = None
+        self._embed_image_feature_dim: Optional[int] = None
 
         if data_args.embed_cache_dir:
             self._init_embed_cache(data_args.embed_cache_dir)
@@ -911,9 +913,32 @@ class LazySupervisedDataset(Dataset):
                     if idx and overlap > 0:
                         self._embed_image_index   = idx
                         self._embed_image_h5_name = str(img_h5_path)
+                        feat_dim: Optional[int] = None
+                        meta_path = cdir / f"{prefix}_meta.json"
+                        if meta_path.exists():
+                            try:
+                                meta_obj = json.loads(meta_path.read_text())
+                                if "visual_dim" in meta_obj:
+                                    feat_dim = int(meta_obj["visual_dim"])
+                            except Exception:
+                                feat_dim = None
+                        if feat_dim is None:
+                            try:
+                                first_key = next(iter(idx))
+                                first_entry = idx[first_key]
+                                if isinstance(first_entry, dict):
+                                    shard_name = first_entry.get("shard", "")
+                                    probe_h5 = str(cdir / shard_name)
+                                else:
+                                    probe_h5 = str(img_h5_path)
+                                h5 = self._get_h5(probe_h5)
+                                feat_dim = int(h5["features"].shape[-1])
+                            except Exception:
+                                feat_dim = None
+                        self._embed_image_feature_dim = feat_dim
                         rank0_print(
                             f"[EmbedCache] Image cache active: {img_idx_path.name} "
-                            f"({len(idx):,} entries, probe overlap {overlap}/{len(probe_imgs)})"
+                            f"({len(idx):,} entries, probe overlap {overlap}/{len(probe_imgs)}, dim={self._embed_image_feature_dim})"
                         )
 
             if vid_idx_path.exists() and self._embed_video_h5_name is None:
@@ -1000,8 +1025,13 @@ class LazySupervisedDataset(Dataset):
         expected_media = sample.get("image") if "image" in sample else sample.get("video")
 
         meta = None
+        # 0. Collision-free composite key (handles duplicate image paths in Stage 2 finetune JSONs)
+        if "_orig_id" in sample:
+            comp_key = f"id:{sample['_orig_id']}|media:{expected_media or ''}"
+            if comp_key in self._embed_text_index:
+                meta = self._embed_text_index[comp_key]
         # 1. Preferred key: unique media path (immune to subset/reindexing)
-        if isinstance(expected_media, str) and expected_media in self._embed_text_index:
+        if meta is None and isinstance(expected_media, str) and expected_media in self._embed_text_index:
             meta = self._embed_text_index[expected_media]
         # 2. Original JSON sample id
         if meta is None and "_orig_id" in sample:
@@ -1562,6 +1592,17 @@ def train():
 
     data_module = make_supervised_data_module(tokenizer=tokenizer,
                                               data_args=data_args)
+    if data_args.embed_cache_dir and hasattr(model.get_model(), "mm_projector"):
+        train_ds = data_module["train_dataset"]
+        feat_dim = getattr(train_ds, "_embed_image_feature_dim", None)
+        proj_trainable = any(p.requires_grad for p in model.get_model().mm_projector.parameters())
+        if proj_trainable and feat_dim is not None and feat_dim == getattr(model.config, "hidden_size", 4096):
+            raise ValueError(
+                f"Cached image embeddings in '{data_args.embed_cache_dir}' have dim={feat_dim} "
+                f"(already projected to LLM hidden_size), which bypasses mm_projector in encode_images() "
+                f"and yields zero gradients while mm_projector is trainable. Either precompute pre-projector "
+                f"[256, 1024] features (without --project_visual) or pass --freeze_mm_projector True."
+            )
     trainer = LLaVATrainer(model=model,
                     tokenizer=tokenizer,
                     args=training_args,

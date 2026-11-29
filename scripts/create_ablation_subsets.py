@@ -38,6 +38,7 @@ def main() -> None:
         default=[10000, 50000, 100000],
     )
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--prefix", type=str, default="llava_image")
     args = parser.parse_args()
 
     inp = Path(args.input)
@@ -59,7 +60,7 @@ def main() -> None:
         chosen = sorted(indices[:k])
         subset = [image_only[i] for i in chosen]
         label = f"{k // 1000}k" if k % 1000 == 0 else str(k)
-        out_path = out_dir / f"llava_image_{label}_seed{args.seed}.json"
+        out_path = out_dir / f"{args.prefix}_{label}_seed{args.seed}.json"
         out_path.write_text(json.dumps(subset), encoding="utf-8")
         print(f"Wrote {len(subset):,} samples -> {out_path} ({out_path.stat().st_size / 1e6:.1f} MB)", flush=True)
 

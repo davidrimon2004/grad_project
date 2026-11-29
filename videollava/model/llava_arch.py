@@ -212,6 +212,13 @@ class LlavaMetaModel:
                     f"gate_v2(w_norm={gate_w_norm:.6f}, bias={gate_b_val:.6f})"
                 )
             else:
+                if getattr(model_args, "require_early_fusion_weights", False):
+                    raise ValueError(
+                        f"--require_early_fusion_weights is enabled, but '{pretrain_mm_mlp_adapter}' "
+                        "contains 0 early_fusion_* keys. Pass a Stage 1 early-fusion checkpoint "
+                        "(e.g. checkpoint-800/mm_projector.bin), or pass --require_early_fusion_weights False "
+                        "for a scratch-fusion ablation."
+                    )
                 print(
                     f"[WARN] Loaded mm_projector from {pretrain_mm_mlp_adapter} with 0 early_fusion keys; "
                     "early_fusion_* remains at initial state."

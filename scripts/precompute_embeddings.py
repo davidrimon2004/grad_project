@@ -1228,6 +1228,24 @@ def embed_text(
     )
 
     index: Dict[str, Any] = _safe_read_json(work_index)
+    seen_media_paths: set = set()
+    dup_media_paths: set = set()
+    if index:
+        mpath_counts: Dict[str, int] = {}
+        for k, entry in index.items():
+            if not isinstance(entry, dict):
+                continue
+            mp = entry.get("media_path")
+            if isinstance(mp, str):
+                if k == mp:
+                    seen_media_paths.add(mp)
+                elif k.startswith("id:"):
+                    mpath_counts[mp] = mpath_counts.get(mp, 0) + 1
+        for mp, cnt in mpath_counts.items():
+            if cnt > 1:
+                dup_media_paths.add(mp)
+                seen_media_paths.add(mp)
+                index.pop(mp, None)
 
     t0 = time.time()
     last_sync = time.time()
@@ -1315,8 +1333,16 @@ def embed_text(
                     "media_type": meta["media_type"],
                     "media_path": meta["media_path"],
                 }
+                comp_key = f"id:{meta['id']}|media:{meta['media_path'] or ''}"
+                index[comp_key] = index_entry
                 if isinstance(meta["media_path"], str):
-                    index[meta["media_path"]] = index_entry
+                    mpath = meta["media_path"]
+                    if mpath in seen_media_paths or mpath in dup_media_paths:
+                        dup_media_paths.add(mpath)
+                        index.pop(mpath, None)
+                    else:
+                        seen_media_paths.add(mpath)
+                        index[mpath] = index_entry
                 index[str(meta["id"])] = index_entry
                 if str(meta["idx"]) not in index:
                     index[str(meta["idx"])] = index_entry
@@ -1993,8 +2019,12 @@ def main():
     }
     meta_json_str = json.dumps(meta, indent=2)
     (out / "meta.json").write_text(meta_json_str)
+    for split in splits_to_run:
+        (out / f"{split}_meta.json").write_text(meta_json_str)
     if staging_dir is not None and staging_dir.exists():
         (staging_dir / "meta.json").write_text(meta_json_str)
+        for split in splits_to_run:
+            (staging_dir / f"{split}_meta.json").write_text(meta_json_str)
     log_ok(f"All done! Embeddings written to {out}")
 
 

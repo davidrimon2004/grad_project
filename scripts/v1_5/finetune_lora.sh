@@ -47,6 +47,12 @@ if [ "${FREEZE_MM_PROJECTOR}" = "True" ]; then
     FREEZE_PROJECTOR_ARG="--freeze_mm_projector True"
 fi
 
+REQUIRE_EARLY_FUSION_WEIGHTS=${REQUIRE_EARLY_FUSION_WEIGHTS:-True}
+REQUIRE_FUSION_ARG=""
+if [ "${REQUIRE_EARLY_FUSION_WEIGHTS}" = "True" ]; then
+    REQUIRE_FUSION_ARG="--require_early_fusion_weights True"
+fi
+
 EMBED_CACHE_DIR=${EMBED_CACHE_DIR:-""}
 EMBED_CACHE_ARG=""
 if [ -n "${EMBED_CACHE_DIR}" ] && [ -d "${EMBED_CACHE_DIR}" ]; then
@@ -63,6 +69,7 @@ NUM_EPOCHS=${NUM_EPOCHS:-"1"}
 SAVE_STEPS=${SAVE_STEPS:-50}
 SAVE_TOTAL_LIMIT=${SAVE_TOTAL_LIMIT:-3}
 WARMUP_RATIO=${WARMUP_RATIO:-"0.05"}
+export ARCHIVE_MILESTONE_EVERY=${ARCHIVE_MILESTONE_EVERY:-250}
 
 export GDRIVE_REMOTE=${GDRIVE_REMOTE:-"gdrive:Video-LLaVA/checkpoints"}
 export GDRIVE_AUTO_UPLOAD=${GDRIVE_AUTO_UPLOAD:-"1"}
@@ -82,7 +89,10 @@ echo "  OUTPUT_DIR:        ${OUTPUT_DIR}"
 echo "  DEEPSPEED_CONFIG:  ${DEEPSPEED_CONFIG}"
 echo "  LEARNING_RATE:     ${LEARNING_RATE} (LoRA)"
 echo "  MM_PROJECTOR_LR:   ${MM_PROJECTOR_LR} (mm_projector + early_fusion)"
-echo "  SAVE_STEPS:        ${SAVE_STEPS} (keep ${SAVE_TOTAL_LIMIT})"
+echo "  FREEZE_PROJECTOR:  ${FREEZE_MM_PROJECTOR}"
+echo "  REQUIRE_EF_WEIGHTS:${REQUIRE_EARLY_FUSION_WEIGHTS}"
+echo "  EMBED_CACHE_DIR:   ${EMBED_CACHE_DIR:-"(disabled - raw image loading)"}"
+echo "  SAVE_STEPS:        ${SAVE_STEPS} (keep ${SAVE_TOTAL_LIMIT}, milestones every ${ARCHIVE_MILESTONE_EVERY})"
 echo "  GDRIVE_REMOTE:     ${GDRIVE_REMOTE} (auto=${GDRIVE_AUTO_UPLOAD})"
 echo "============================================================"
 
@@ -95,6 +105,7 @@ HF_DATASETS_OFFLINE=1 TRANSFORMERS_OFFLINE=1 deepspeed --num_gpus ${NUM_GPUS} vi
     --image_folder ${IMAGE_FOLDER} \
     --image_tower ${IMAGE_TOWER_PATH} \
     ${FREEZE_PROJECTOR_ARG} \
+    ${REQUIRE_FUSION_ARG} \
     ${EMBED_CACHE_ARG} \
     --mha_fusion_heads ${MHA_FUSION_HEADS} \
     --mm_projector_type mlp2x_gelu \
