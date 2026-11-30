@@ -484,37 +484,70 @@ class LlavaMetaForCausalLM(ABC):
         precomp_video_idx = [idx for idx, img in enumerate(images) if img.ndim == 3 and not _is_raw_image_tensor(img)]
         raw_video_idx = [idx for idx, img in enumerate(images) if img.ndim == 4]
 
-        precomp_images_minibatch = torch.stack([images[idx] for idx in precomp_image_idx]) if precomp_image_idx else []
+        precomp_images_minibatch = None
         raw_images_minibatch = torch.stack([images[idx] for idx in raw_image_idx]) if raw_image_idx else []
         precomp_videos_minibatch = torch.stack([images[idx] for idx in precomp_video_idx]) if precomp_video_idx else []
         raw_videos_minibatch = torch.stack([images[idx] for idx in raw_video_idx]) if raw_video_idx else []
 
         tmp_image_features = [None] * len(images)
 
-        # 1a. Pre-computed image features [mini_b, N_patches, D] -> skips frozen LanguageBind tower
-        if getattr(precomp_images_minibatch, 'ndim', 0) == 3:
-            precomp_img_feats = self.encode_images(precomp_images_minibatch)  # [mini_b, N_patches, hidden_size]
-            for i, pos in enumerate(precomp_image_idx):
-                tmp_image_features[pos] = precomp_img_feats[i]
+        proj = self.get_model().mm_projector
+        proj_param = next(proj.parameters())
+        proj_dtype = proj_param.dtype
+        proj_device = proj_param.device
+        hidden_size = getattr(self.get_model().config, 'hidden_size', 4096)
 
-        # 1b. Raw pixel images [mini_b, 3, H, W] -> runs LanguageBind image tower + mm_projector
-        use_embed_cache = getattr(self.config, 'use_embed_cache', False)
-        if getattr(raw_images_minibatch, 'ndim', 0) == 4:
-            if image_tower is not None:
-                image_features_minibatch = self.encode_images(raw_images_minibatch)  # [mini_b, l, c]
+        unproj_image_slots = [None] * len(images)
+
+        # 1a. Pre-computed image features [N_patches, D] -> skips frozen LanguageBind tower
+        for pos in precomp_image_idx:
+            feat = images[pos]
+            if feat.shape[-1] == hidden_size:
+                tmp_image_features[pos] = feat.to(device=proj_device, dtype=proj_dtype)
             else:
-                image_features_minibatch = torch.randn(1).to(self.device)  # dummy feature for video-only training under tuning
+                unproj_image_slots[pos] = feat
+
+        # 1b. Raw pixel images [mini_b, 3, H, W] -> runs LanguageBind image tower (ZeRO-3 synchronized)
+        use_embed_cache = getattr(self.config, 'use_embed_cache', False)
+        has_raw_img = getattr(raw_images_minibatch, 'ndim', 0) == 4
+        any_raw_img = has_raw_img
+        if (
+            image_tower is not None
+            and torch.distributed.is_available()
+            and torch.distributed.is_initialized()
+            and torch.distributed.get_world_size() > 1
+        ):
+            flag = torch.tensor([1 if has_raw_img else 0], device=self.device, dtype=torch.int32)
+            torch.distributed.all_reduce(flag, op=torch.distributed.ReduceOp.MAX)
+            any_raw_img = bool(flag.item() > 0)
+
+        if has_raw_img:
+            if image_tower is not None:
+                with torch.no_grad():
+                    raw_img_feats = image_tower(raw_images_minibatch)  # [mini_b, l, encoder_dim]
+            else:
+                mm_dim = getattr(self.get_model().config, 'mm_hidden_size', 1024)
+                raw_img_feats = torch.randn(len(raw_image_idx), 1, mm_dim, device=self.device)
             for i, pos in enumerate(raw_image_idx):
-                tmp_image_features[pos] = image_features_minibatch[i]
-        elif image_tower is not None and not use_embed_cache:
-            # ZeRO-3: the frozen image tower is only called when the local
-            # micro-batch has a raw image. Ranks holding a video-only batch would
-            # skip it and their parameter all-gathers would not match, so run a
-            # throw-away dummy image to keep the module call sequence identical.
-            # (Skipped when use_embed_cache=True because all ranks use cached features.)
-            _ = self.encode_images(
-                torch.zeros(1, 3, 224, 224, device=self.device, dtype=torch.float32)
+                unproj_image_slots[pos] = raw_img_feats[i]
+        elif image_tower is not None and any_raw_img:
+            # ZeRO-3: the frozen image tower is only called when at least one rank holds
+            # a raw image; run a throw-away forward pass on image_tower alone so parameter
+            # all-gathers match without calling mm_projector twice.
+            with torch.no_grad():
+                _ = image_tower(torch.zeros(1, 3, 224, 224, device=self.device, dtype=torch.float32))
+
+        # 1c. Project all unprojected image features in a single batched mm_projector call
+        unproj_positions = [pos for pos, feat in enumerate(unproj_image_slots) if feat is not None]
+        if unproj_positions:
+            patch_counts = [unproj_image_slots[pos].shape[0] for pos in unproj_positions]
+            flat_unproj = torch.cat(
+                [unproj_image_slots[pos].to(device=proj_device, dtype=proj_dtype) for pos in unproj_positions],
+                dim=0,
             )
+            flat_proj = proj(flat_unproj)
+            for pos, proj_chunk in zip(unproj_positions, torch.split(flat_proj, patch_counts, dim=0)):
+                tmp_image_features[pos] = proj_chunk
 
         # 2a. Pre-computed video features [mini_b, T, N_patches, D] -> skips frozen LanguageBind video tower
         if getattr(precomp_videos_minibatch, 'ndim', 0) == 4:
@@ -583,7 +616,13 @@ class LlavaMetaForCausalLM(ABC):
             if num_images == 0:
                 cur_image_features = image_features[cur_image_idx]
                 cur_input_embeds_1 = self.get_model().embed_tokens(cur_input_ids)
-                cur_input_embeds = torch.cat([cur_input_embeds_1, cur_image_features[0:0]], dim=0)
+                if torch.is_grad_enabled() and cur_input_embeds_1.shape[0] > 0 and cur_image_features.shape[0] > 0:
+                    # Zero-effect dummy pass so ZeRO-3 all-gathers and backward hooks for
+                    # early_fusion_* stay synchronized across ranks holding text-only samples.
+                    dummy_fused = self.cross_attention_fuse(cur_input_embeds_1[:1], cur_image_features[:1])
+                    cur_input_embeds = torch.cat([cur_input_embeds_1, cur_image_features[0:0], dummy_fused[0:0]], dim=0)
+                else:
+                    cur_input_embeds = torch.cat([cur_input_embeds_1, cur_image_features[0:0]], dim=0)
                 new_input_embeds.append(cur_input_embeds)
                 new_labels.append(labels[batch_idx])
                 cur_image_idx += 1
@@ -616,8 +655,19 @@ class LlavaMetaForCausalLM(ABC):
             if num_images > 0:
                 visual_chunks = [c for idx, c in enumerate(cur_new_input_embeds) if idx % 2 == 1]
                 all_visual = torch.cat(visual_chunks, dim=0)
-                for idx in range(0, len(cur_new_input_embeds), 2):
-                    cur_new_input_embeds[idx] = self.cross_attention_fuse(cur_new_input_embeds[idx], all_visual)
+                text_indices = list(range(0, len(cur_new_input_embeds), 2))
+                text_chunks = [cur_new_input_embeds[idx] for idx in text_indices]
+                text_sizes = [c.shape[0] for c in text_chunks]
+                if sum(text_sizes) > 0:
+                    all_text = torch.cat(text_chunks, dim=0)
+                    fused_all_text = self.cross_attention_fuse(all_text, all_visual)
+                    fused_text_chunks = torch.split(fused_all_text, text_sizes, dim=0)
+                    for idx, fused_chunk in zip(text_indices, fused_text_chunks):
+                        cur_new_input_embeds[idx] = fused_chunk
+                elif torch.is_grad_enabled() and all_visual.shape[0] > 0:
+                    # Edge case: image-only sequence with 0 text tokens; keep ZeRO-3 in lockstep
+                    dummy_fused = self.cross_attention_fuse(all_visual[:1].detach(), all_visual[:1])
+                    cur_new_input_embeds.append(dummy_fused[0:0])
             # --------------------------------------------------------------------------------
 
             cur_new_input_embeds = torch.cat(cur_new_input_embeds)

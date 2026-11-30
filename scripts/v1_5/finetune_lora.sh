@@ -76,6 +76,8 @@ export GDRIVE_AUTO_UPLOAD=${GDRIVE_AUTO_UPLOAD:-"1"}
 export STATUS_FILE=${STATUS_FILE:-"${OUTPUT_DIR}/finetune_lora_status.txt"}
 export DIVERGE_GUARD=${DIVERGE_GUARD:-"1"}
 export DIVERGE_RATIO=${DIVERGE_RATIO:-"2.0"}
+export NCCL_P2P_DISABLE=${NCCL_P2P_DISABLE:-"1"}
+export NCCL_IB_DISABLE=${NCCL_IB_DISABLE:-"1"}
 export PATH="$HOME/.local/bin:$PATH"
 
 echo "============================================================"

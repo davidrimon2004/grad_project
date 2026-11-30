@@ -16,6 +16,8 @@
 
 import os
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+os.environ.setdefault("NCCL_P2P_DISABLE", "1")
+os.environ.setdefault("NCCL_IB_DISABLE", "1")
 import sys
 import copy
 import math
@@ -1188,9 +1190,12 @@ class LazySupervisedDataset(Dataset):
                 data_dict['image'] = image
             elif self.data_args.is_multimodal:
                 # image does not exist in the data, but the model is multimodal
-                # crop_size = self.data_args.image_processor.crop_size
-                crop_size = {'height': 224, 'width': 224}  # dummy image
-                data_dict['image'] = [torch.zeros(3, crop_size['height'], crop_size['width'])]
+                if self._embed_image_h5_name:
+                    dummy_dim = self._embed_image_feature_dim or 1024
+                    data_dict['image'] = [torch.zeros(1, dummy_dim, dtype=torch.float16)]
+                else:
+                    crop_size = {'height': 224, 'width': 224}  # dummy image
+                    data_dict['image'] = [torch.zeros(3, crop_size['height'], crop_size['width'])]
             return data_dict
         except Exception as e:
             print(f'Error with {e}')

@@ -22,6 +22,9 @@ if [ ! -d "${IMAGE_TOWER_PATH}" ]; then
     IMAGE_TOWER_PATH="LanguageBind/LanguageBind_Image"
 fi
 
+export NCCL_P2P_DISABLE=${NCCL_P2P_DISABLE:-"1"}
+export NCCL_IB_DISABLE=${NCCL_IB_DISABLE:-"1"}
+
 HF_DATASETS_OFFLINE=1 TRANSFORMERS_OFFLINE=1 deepspeed --num_gpus ${NUM_GPUS} videollava/train/train_mem.py \
     --deepspeed ${DEEPSPEED_CONFIG} \
     --model_name_or_path ${MODEL_PATH} \

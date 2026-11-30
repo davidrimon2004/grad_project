@@ -4,6 +4,8 @@
 
 import os
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+os.environ.setdefault("NCCL_P2P_DISABLE", "1")
+os.environ.setdefault("NCCL_IB_DISABLE", "1")
 
 # Need to call this before importing transformers.
 from videollava.train.llama_flash_attn_monkey_patch import replace_llama_attn_with_flash_attn

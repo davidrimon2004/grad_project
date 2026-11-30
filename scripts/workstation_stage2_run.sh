@@ -6,6 +6,7 @@
 #       Sync code from GitHub -> start GDrive watcher -> cache Stage 2 [256, 1024]
 #       embeddings & text -> train Stage 2 LoRA + Early-Fusion Gate v2 -> run paired
 #       Full vs. --zero_gate ablation eval.
+#       Optional env overrides: SKIP_SYNC=1 SKIP_CACHE=1 SKIP_EVAL=1
 #   bash scripts/workstation_stage2_run.sh sync
 #       Pull latest code from GitHub (uses git pull if available, else Python zipball).
 #   bash scripts/workstation_stage2_run.sh cache
@@ -41,6 +42,9 @@ LOG_DIR="${LOG_DIR:-/home/aitech/hdd/finetune_logs}"
 OUTPUT_DIR="${OUTPUT_DIR:-./checkpoints/videollava-7b-lora}"
 PRETRAIN_ADAPTER="${PRETRAIN_ADAPTER:-./checkpoints/videollava-7b-pretrain/checkpoint-800/mm_projector.bin}"
 CONDA_ENV="${CONDA_ENV:-videollava}"
+
+export NCCL_P2P_DISABLE=${NCCL_P2P_DISABLE:-"1"}
+export NCCL_IB_DISABLE=${NCCL_IB_DISABLE:-"1"}
 
 mkdir -p "${LOG_DIR}"
 
@@ -320,10 +324,10 @@ case "${MODE}" in
         bash "${PROJECT_ROOT}/scripts/install_stage2_autostart.sh"
         ;;
     all)
-        do_sync
-        do_cache
+        [ "${SKIP_SYNC:-0}" = "1" ] || do_sync
+        [ "${SKIP_CACHE:-0}" = "1" ] || do_cache
         do_train
-        do_eval "${OUTPUT_DIR}" "stage2_final"
+        [ "${SKIP_EVAL:-0}" = "1" ] || do_eval "${OUTPUT_DIR}" "stage2_final"
         ;;
     status)
         do_status
