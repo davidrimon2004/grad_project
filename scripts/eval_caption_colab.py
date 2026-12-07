@@ -565,6 +565,7 @@ def run_caption_eval(
     label: Optional[str] = None,
     untrained: bool = False,
     zero_gate: bool = False,
+    use_cache: bool = True,
 ) -> Dict[str, Any]:
     """Run COCO Karpathy caption generation (resumable) and compute CIDEr/BLEU/ROUGE-L."""
     import torch
@@ -615,7 +616,7 @@ def run_caption_eval(
             if torch.cuda.is_available():
                 torch.cuda.manual_seed_all(42)
         print(
-            f"[eval] Loading model='{model_path}' (base={model_base}, untrained={untrained}, zero_gate={zero_gate}) in {prec_desc}..."
+            f"[eval] Loading model='{model_path}' (base={model_base}, untrained={untrained}, zero_gate={zero_gate}, use_cache={use_cache}) in {prec_desc}..."
         )
         tokenizer, model, processor, _ = load_pretrained_model(
             model_path=model_path,
@@ -627,7 +628,9 @@ def run_caption_eval(
             load_mm_projector=not untrained,
             zero_early_fusion_gate=zero_gate,
         )
-        model.config.use_cache = True
+        model.config.use_cache = use_cache
+        if getattr(model, "generation_config", None) is not None:
+            model.generation_config.max_length = None
         model.eval()
         image_processor = processor["image"]
         embed_dtype = model.get_model().embed_tokens.weight.dtype
@@ -669,7 +672,7 @@ def run_caption_eval(
                         do_sample=False,
                         num_beams=1,
                         max_new_tokens=max_new_tokens,
-                        use_cache=True,
+                        use_cache=use_cache,
                     )
 
                 in_len = input_ids.shape[1]
@@ -873,6 +876,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max_new_tokens", type=int, default=32)
     parser.add_argument("--save_every", type=int, default=50)
     parser.add_argument("--label", type=str, default=None)
+    parser.add_argument(
+        "--no_use_cache",
+        action="store_true",
+        help="Disable KV caching during generate() (recommended on transformers 5.x to prevent multi-token looping).",
+    )
     return parser.parse_args()
 
 
@@ -909,6 +917,7 @@ def main() -> None:
             label=args.label,
             untrained=args.untrained,
             zero_gate=args.zero_gate,
+            use_cache=not args.no_use_cache,
         )
     elif args.action == "compare":
         if not args.metrics_files:
