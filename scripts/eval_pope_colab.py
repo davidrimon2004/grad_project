@@ -584,6 +584,8 @@ def run_pope_eval(
             zero_early_fusion_gate=zero_gate,
         )
         model.config.use_cache = True
+        if getattr(model, "generation_config", None) is not None:
+            model.generation_config.max_length = None
         model.eval()
         image_processor = processor["image"]
         embed_dtype = model.get_model().embed_tokens.weight.dtype
