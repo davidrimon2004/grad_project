@@ -46,6 +46,9 @@ DEFAULT_LOG_FILES = [
     "/home/aitech/hdd/finetune_logs/finetune_lora_status.txt",
     "/home/aitech/hdd/finetune_logs/workstation_stage2_all.log",
     "/home/aitech/hdd/finetune_logs/stage2_boot_resume.log",
+    "/home/aitech/hdd/finetune_logs/finetune_lora_stable.log",
+    "/home/aitech/hdd/finetune_logs/finetune_lora_stable_status.txt",
+    "/home/aitech/hdd/finetune_logs/workstation_stage2_stable_train.log",
 ]
 
 # Giant DeepSpeed / optimizer state shards that do not need to be mirrored to Drive
@@ -482,6 +485,7 @@ def main() -> None:
     parser.add_argument("--remote", type=str, default=DEFAULT_REMOTE, help=f"rclone destination (default: {DEFAULT_REMOTE})")
     parser.add_argument("--state-file", type=str, default=str(Path.home() / ".cache" / "videollava_gdrive_uploads.json"))
     parser.add_argument("--interval", type=float, default=30.0, help="Polling interval in seconds (default: 30).")
+    parser.add_argument("--log-sync-interval", type=float, default=900.0, help="Log & live status sync interval in seconds (default: 900 = 15m).")
     parser.add_argument("--settle-secs", type=float, default=5.0, help="Min seconds since last file mtime before upload.")
     parser.add_argument("--run-filter", type=str, default=None, help="Only watch run directories matching this substring.")
     parser.add_argument("--bwlimit", type=str, default=None, help="Optional rclone bandwidth limit (e.g. 20M).")
@@ -535,6 +539,7 @@ def main() -> None:
         run_filter=args.run_filter,
         bwlimit=args.bwlimit,
         sync_logs=not args.no_logs,
+        log_sync_interval=args.log_sync_interval,
         max_existing=args.max_existing,
         include_optimizer=args.include_optimizer,
     )

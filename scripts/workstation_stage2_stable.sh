@@ -120,6 +120,7 @@ activate_conda() {
 
 ensure_gdrive_watcher() {
     if [ -f "${PROJECT_ROOT}/scripts/start_gdrive_watcher.sh" ]; then
+        bash "${PROJECT_ROOT}/scripts/start_gdrive_watcher.sh" stop || true
         bash "${PROJECT_ROOT}/scripts/start_gdrive_watcher.sh" start || true
         bash "${PROJECT_ROOT}/scripts/start_gdrive_watcher.sh" status || true
     fi
@@ -280,3 +281,4 @@ case "${MODE}" in
         exit 1
         ;;
 esac
+
