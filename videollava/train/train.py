@@ -1696,7 +1696,33 @@ def train():
 
         latest_ckpt = max(candidate_ckpts, key=_ckpt_step)
         rank0_print(f"[INFO] Resuming training from checkpoint: {latest_ckpt}")
-        trainer.train(resume_from_checkpoint=str(latest_ckpt))
+        if training_args.lora_enable and getattr(training_args, "deepspeed", None):
+            import transformers.trainer as _trainer_mod
+            import transformers.integrations.deepspeed as _ds_mod
+            _orig_ds_load1 = getattr(_trainer_mod, 'deepspeed_load_checkpoint', None)
+            _orig_ds_load2 = getattr(_ds_mod, 'deepspeed_load_checkpoint', None)
+            def _non_strict_ds_load(deepspeed_engine, checkpoint_path):
+                rank0_print(f"[INFO] Loading DeepSpeed LoRA checkpoint with load_module_strict=False ({checkpoint_path})")
+                load_path, _ = deepspeed_engine.load_checkpoint(
+                    checkpoint_path,
+                    load_optimizer_states=True,
+                    load_lr_scheduler_states=True,
+                    load_module_strict=False,
+                )
+                if load_path is None:
+                    raise ValueError(f"[deepspeed] failed to resume from checkpoint {checkpoint_path}")
+                rank0_print(f"[SUCCESS] Resumed DeepSpeed LoRA checkpoint from {checkpoint_path}")
+            _trainer_mod.deepspeed_load_checkpoint = _non_strict_ds_load
+            _ds_mod.deepspeed_load_checkpoint = _non_strict_ds_load
+            try:
+                trainer.train(resume_from_checkpoint=str(latest_ckpt))
+            finally:
+                if _orig_ds_load1 is not None:
+                    _trainer_mod.deepspeed_load_checkpoint = _orig_ds_load1
+                if _orig_ds_load2 is not None:
+                    _ds_mod.deepspeed_load_checkpoint = _orig_ds_load2
+        else:
+            trainer.train(resume_from_checkpoint=str(latest_ckpt))
     elif ckpts:
         # Checkpoint directory exists but without trainer_state.json (e.g. from previous run)
         latest_ckpt = max(ckpts, key=lambda p: int(p.name.split("-")[1]) if len(p.name.split("-")) > 1 and p.name.split("-")[1].isdigit() else 0)
