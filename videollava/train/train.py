@@ -1608,6 +1608,22 @@ def train():
                 f"and yields zero gradients while mm_projector is trainable. Either precompute pre-projector "
                 f"[256, 1024] features (without --project_visual) or pass --freeze_mm_projector True."
             )
+    # Mark nn.MultiheadAttention (early_fusion_attn) as a DeepSpeed ZeRO-3 leaf module
+    # so out_proj.weight/bias are gathered and released atomically with in_proj_weight/bias.
+    # Without this, PyTorch's F.multi_head_attention_forward accesses out_proj.* directly
+    # without calling out_proj.forward(), which can desync ZeRO-3's parameter fetch queue
+    # (especially right after a checkpoint save).
+    if getattr(training_args, "deepspeed", None):
+        try:
+            from deepspeed.utils import set_z3_leaf_modules
+            set_z3_leaf_modules(model, [torch.nn.MultiheadAttention])
+            rank0_print("[INFO] Marked nn.MultiheadAttention as DeepSpeed ZeRO-3 leaf module.")
+        except Exception:
+            for _m in model.modules():
+                if isinstance(_m, torch.nn.MultiheadAttention):
+                    _m._z3_leaf = True
+            rank0_print("[INFO] Set _z3_leaf=True on nn.MultiheadAttention modules.")
+
     trainer = LLaVATrainer(model=model,
                     tokenizer=tokenizer,
                     args=training_args,

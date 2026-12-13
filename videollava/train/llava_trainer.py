@@ -197,11 +197,17 @@ def get_mm_adapter_state_maybe_zero_3(named_params, keys_to_match):
 
 def get_non_lora_trainable_state_maybe_zero_3(named_params, always_include=("mm_projector", "early_fusion")):
     """Collects non-LoRA trainable weights (plus mm_projector/early_fusion even if frozen) under ZeRO-2/3."""
-    to_return = {
-        k: t for k, t in named_params
+    selected = [
+        (k, t) for k, t in named_params
         if "lora_" not in k and (t.requires_grad or any(kw in k for kw in always_include))
-    }
-    to_return = {k: maybe_zero_3(v, ignore_status=True, name=k).cpu() for k, v in to_return.items()}
+    ]
+    z3_params = [t for _, t in selected if hasattr(t, "ds_id")]
+    if z3_params:
+        from deepspeed import zero
+        with zero.GatheredParameters(z3_params):
+            to_return = {k: t.data.detach().cpu().clone() for k, t in selected}
+    else:
+        to_return = {k: t.detach().cpu().clone() for k, t in selected}
     return to_return
 
 

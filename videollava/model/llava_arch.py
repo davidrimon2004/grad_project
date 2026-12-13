@@ -332,16 +332,21 @@ class LlavaMetaForCausalLM(ABC):
 
         # Move sub-modules to the same device and dtype as the incoming tensors (DeepSpeed
         # may place individual param shards on different devices, or init in fp32).
+        # Skip .to() on ZeRO-3 partitioned modules (hasattr(p, "ds_id")) — train.py already
+        # casts them before ZeRO-3 init, and calling .to() mid-forward disrupts ZeRO-3 state.
         ref_param = next(attn_layer.parameters())
         target_device = text_embeds.device
-        if ref_param.device != target_device or ref_param.dtype != target_dtype:
+        if not hasattr(ref_param, "ds_id") and (ref_param.device != target_device or ref_param.dtype != target_dtype):
             attn_layer.to(device=target_device, dtype=target_dtype)
             ref_param = next(attn_layer.parameters())
-        if next(ln_layer.parameters()).device != target_device or next(ln_layer.parameters()).dtype != target_dtype:
+        ln_param = next(ln_layer.parameters())
+        if not hasattr(ln_param, "ds_id") and (ln_param.device != target_device or ln_param.dtype != target_dtype):
             ln_layer.to(device=target_device, dtype=target_dtype)
-        if next(kv_ln_layer.parameters()).device != target_device or next(kv_ln_layer.parameters()).dtype != target_dtype:
+        kv_ln_param = next(kv_ln_layer.parameters())
+        if not hasattr(kv_ln_param, "ds_id") and (kv_ln_param.device != target_device or kv_ln_param.dtype != target_dtype):
             kv_ln_layer.to(device=target_device, dtype=target_dtype)
-        if next(gate_linear.parameters()).device != target_device or next(gate_linear.parameters()).dtype != target_dtype:
+        gate_param = next(gate_linear.parameters())
+        if not hasattr(gate_param, "ds_id") and (gate_param.device != target_device or gate_param.dtype != target_dtype):
             gate_linear.to(device=target_device, dtype=target_dtype)
 
         # Pre-LayerNorm on text queries and visual keys/values.
