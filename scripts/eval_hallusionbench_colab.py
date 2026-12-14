@@ -30,6 +30,30 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+VISALIGN_TABLE6_COLS: List[Tuple[str, str, str]] = [
+    ("VD", "figure", "Figure"),
+    ("VD", "illusion", "Illusion"),
+    ("VD", "math", "Math"),
+    ("VD", "ocr", "OCR"),
+    ("VD", "video", "Video"),
+    ("VS", "chart", "Chart"),
+    ("VS", "map", "Map"),
+    ("VS", "ocr", "OCR"),
+    ("VS", "table", "Table"),
+]
+
+# Published reference rows from VisAlign Table 6 (Guan et al., 2024 HallusionBench)
+VISALIGN_TABLE6_REFS: Dict[str, List[Tuple[str, List[float], float]]] = {
+    "hard": [
+        ("Video-LLaVA (VisAlign Paper)", [29.27, 54.93, 35.29, 41.30, 36.84, 24.56, 25.00, 18.52, 28.79], 32.72),
+        ("Video-LLaVA + VisAlign (Paper)", [34.15, 49.30, 37.25, 45.65, 36.84, 21.05, 28.12, 33.33, 34.85], 35.61),
+    ],
+    "easy": [
+        ("Video-LLaVA (VisAlign Paper)", [64.10, 40.28, 27.78, 75.61, 15.94, 35.11, 46.88, 53.70, 36.36], 43.97),
+        ("Video-LLaVA + VisAlign (Paper)", [53.85, 36.11, 37.04, 53.66, 36.23, 25.95, 48.44, 50.00, 28.57], 41.10),
+    ],
+}
+
 
 def resolve_precision(precision: str) -> Tuple[bool, Any, str]:
     """Select (load_4bit, torch_dtype, label) based on user choice and GPU VRAM."""
@@ -267,6 +291,82 @@ def compute_hallusionbench_metrics(
         "by_category": by_category,
         "by_visual_input": by_visual_input,
     }
+
+
+def compute_visalign_table6_from_answers(answers_file: Path) -> Dict[str, Any]:
+    """Compute VisAlign Table 6 breakdown (Hard visual_input='2' & Easy visual_input='1' x 9 subcategories)."""
+    records: List[Dict[str, Any]] = []
+    with open(answers_file, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if line:
+                records.append(json.loads(line))
+
+    out: Dict[str, Any] = {}
+    for split_name, vis_code in (("hard", "2"), ("easy", "1")):
+        split_recs = [r for r in records if str(r.get("visual_input", "")).strip() == vis_code]
+        col_scores: Dict[str, Optional[float]] = {}
+        col_counts: Dict[str, int] = {}
+        valid_vals: List[float] = []
+        total_correct = 0
+        total_n = 0
+        for cat, subcat, _label in VISALIGN_TABLE6_COLS:
+            key = f"{cat}/{subcat}"
+            matched = [
+                r for r in split_recs
+                if str(r.get("category", "")).strip().upper() == cat
+                and str(r.get("subcategory", "")).strip().lower() == subcat
+            ]
+            col_counts[key] = len(matched)
+            if matched:
+                corr = sum(
+                    1 for r in matched
+                    if parse_yes_no(r.get("text", "")) == (1 if str(r.get("gt_answer", "")).strip() == "1" else 0)
+                )
+                acc_pct = 100.0 * corr / len(matched)
+                col_scores[key] = acc_pct
+                valid_vals.append(acc_pct)
+                total_correct += corr
+                total_n += len(matched)
+            else:
+                col_scores[key] = None
+        out[split_name] = {
+            "columns": col_scores,
+            "counts": col_counts,
+            "macro_avg": (sum(valid_vals) / len(valid_vals)) if valid_vals else 0.0,
+            "micro_avg": (100.0 * total_correct / total_n) if total_n > 0 else 0.0,
+            "samples": total_n,
+        }
+    return out
+
+
+def render_visalign_table6_markdown(
+    model_tables: List[Tuple[str, Dict[str, Any]]],
+    include_paper_refs: bool = True,
+) -> str:
+    """Render VisAlign Table 6 formatted Markdown (Hard & Easy x 9 subcategories)."""
+    header = (
+        "| Method | VD: Figure | VD: Illusion | VD: Math | VD: OCR | VD: Video | "
+        "VS: Chart | VS: Map | VS: OCR | VS: Table | Average |"
+    )
+    sep = "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+    lines = ["## VisAlign Table 6 Breakdown (Category-wise HallusionBench Accuracy, %)"]
+
+    for split_key, split_title in (("hard", "Hard Data Split (`visual_input=2`)"), ("easy", "Easy Data Split (`visual_input=1`)")):
+        lines.extend(["", f"### {split_title}", "", header, sep])
+        if include_paper_refs:
+            for ref_name, ref_vals, ref_avg in VISALIGN_TABLE6_REFS[split_key]:
+                cells = " | ".join(f"{v:.2f}" for v in ref_vals)
+                lines.append(f"| {ref_name} | {cells} | **{ref_avg:.2f}** |")
+        for name, tbl in model_tables:
+            sp = tbl[split_key]
+            cells = []
+            for cat, subcat, _lbl in VISALIGN_TABLE6_COLS:
+                val = sp["columns"].get(f"{cat}/{subcat}")
+                cells.append("—" if val is None else f"{val:.2f}")
+            lines.append(f"| {name} | {' | '.join(cells)} | **{sp['macro_avg']:.2f}** |")
+
+    return "\n".join(lines) + "\n"
 
 
 def run_hallusionbench_eval(
@@ -526,6 +626,15 @@ def generate_comparison_report(
         )
 
     md_text = "\n".join(md_lines) + "\n"
+
+    table6_models: List[Tuple[str, Dict[str, Any]]] = []
+    for name, mdl in zip(resolved_names, models):
+        af = mdl.get("answers_file")
+        if af and Path(af).is_file():
+            table6_models.append((name, compute_visalign_table6_from_answers(Path(af))))
+    if table6_models:
+        md_text += "\n" + render_visalign_table6_markdown(table6_models, include_paper_refs=True)
+
     report_path = output_dir / "hallusionbench_comparison_report.md"
     with open(report_path, "w", encoding="utf-8") as f:
         f.write(md_text)
@@ -533,6 +642,7 @@ def generate_comparison_report(
     combined_json = {
         "names": resolved_names,
         "models": [{"name": n, **m} for n, m in zip(resolved_names, models)],
+        "visalign_table6": {n: t for n, t in table6_models},
     }
     json_path = output_dir / "hallusionbench_comparison_results.json"
     with open(json_path, "w", encoding="utf-8") as f:
@@ -560,7 +670,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--action",
         required=True,
-        choices=["prepare", "eval", "compare"],
+        choices=["prepare", "eval", "compare", "table6"],
         help="Pipeline stage to execute.",
     )
     parser.add_argument("--eval_dir", type=Path, default=Path("/content/eval/hallusionbench"))
@@ -569,6 +679,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--model_base", type=str, default=None)
     parser.add_argument("--zero_gate", action="store_true", help="Zero the early-fusion gate for no-fusion ablation.")
     parser.add_argument("--answers_file", type=Path, default=None)
+    parser.add_argument("--answers_files", type=Path, nargs="+", default=None)
     parser.add_argument("--metrics_file", type=Path, default=None)
     parser.add_argument("--metrics_files", type=Path, nargs="+", default=None)
     parser.add_argument("--names", type=str, nargs="+", default=None)
@@ -645,6 +756,27 @@ def main() -> None:
             drive_output_dir=args.drive_output_dir,
             extra_files_to_sync=extra_sync,
         )
+    elif args.action == "table6":
+        if not args.answers_files:
+            raise ValueError("--answers_files is required for --action table6.")
+        names = args.names or [p.stem for p in args.answers_files]
+        if len(names) != len(args.answers_files):
+            raise ValueError(f"Expected {len(args.answers_files)} names, got {len(names)}.")
+        tables = [(n, compute_visalign_table6_from_answers(p)) for n, p in zip(names, args.answers_files)]
+        md_text = render_visalign_table6_markdown(tables, include_paper_refs=True)
+        args.output_dir.mkdir(parents=True, exist_ok=True)
+        md_path = args.output_dir / "hallusionbench_visalign_table6.md"
+        json_path = args.output_dir / "hallusionbench_visalign_table6.json"
+        md_path.write_text(md_text, encoding="utf-8")
+        json_path.write_text(json.dumps({n: t for n, t in tables}, indent=2), encoding="utf-8")
+        print("\n" + md_text)
+        if args.drive_output_dir is not None:
+            drive_root = Path("/content/drive/MyDrive")
+            if drive_root.exists() or args.drive_output_dir.parent.exists():
+                args.drive_output_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(md_path, args.drive_output_dir / md_path.name)
+                shutil.copy2(json_path, args.drive_output_dir / json_path.name)
+                print(f"[table6] Synced VisAlign Table 6 report to Google Drive: {args.drive_output_dir}")
 
 
 if __name__ == "__main__":
