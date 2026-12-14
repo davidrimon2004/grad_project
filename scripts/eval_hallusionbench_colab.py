@@ -282,6 +282,7 @@ def run_hallusionbench_eval(
     save_every: int = 50,
     label: Optional[str] = None,
     zero_gate: bool = False,
+    use_cache: bool = False,
 ) -> Dict[str, Any]:
     """Run HallusionBench inference (with resume support) and compute exact metrics."""
     import shortuuid
@@ -327,7 +328,7 @@ def run_hallusionbench_eval(
     if pending:
         disable_torch_init()
         print(
-            f"[eval] Loading model='{model_path}' (base={model_base}, zero_gate={zero_gate}) in {prec_desc}..."
+            f"[eval] Loading model='{model_path}' (base={model_base}, zero_gate={zero_gate}, use_cache={use_cache}) in {prec_desc}..."
         )
         tokenizer, model, processor, _ = load_pretrained_model(
             model_path=model_path,
@@ -339,7 +340,7 @@ def run_hallusionbench_eval(
             load_mm_projector=True,
             zero_early_fusion_gate=zero_gate,
         )
-        model.config.use_cache = True
+        model.config.use_cache = use_cache
         if getattr(model, "generation_config", None) is not None:
             model.generation_config.max_length = None
         model.eval()
@@ -388,7 +389,7 @@ def run_hallusionbench_eval(
                         do_sample=False,
                         num_beams=1,
                         max_new_tokens=max_new_tokens,
-                        use_cache=True,
+                        use_cache=use_cache,
                     )
 
                 in_len = input_ids.shape[1]
@@ -436,6 +437,7 @@ def run_hallusionbench_eval(
         "model_path": str(model_path),
         "model_base": model_base,
         "zero_gate": zero_gate,
+        "use_cache": use_cache,
         "precision": prec_desc,
         "conv_mode": conv_mode,
         "max_samples": max_samples,
@@ -582,6 +584,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max_new_tokens", type=int, default=16)
     parser.add_argument("--save_every", type=int, default=50)
     parser.add_argument("--label", type=str, default=None)
+    parser.add_argument(
+        "--use_cache",
+        action="store_true",
+        help="Enable KV caching during generate() (disabled by default to avoid transformers 5.x cache bugs).",
+    )
     return parser.parse_args()
 
 
@@ -609,6 +616,7 @@ def main() -> None:
             save_every=args.save_every,
             label=args.label,
             zero_gate=args.zero_gate,
+            use_cache=args.use_cache,
         )
         if args.drive_output_dir is not None:
             drive_root = Path("/content/drive/MyDrive")

@@ -201,6 +201,71 @@ def prepare_pope_data(eval_dir: Path, max_workers: int = 16) -> Dict[str, Any]:
     }
 
 
+def prepare_pope_aokvqa_data(eval_dir: Path) -> Dict[str, Any]:
+    """Download POPE-AOKVQA (9,000 Qs across adversarial/popular/random) from HF `chamber111/POPE-AOKVQA`."""
+    from datasets import load_dataset
+    from tqdm import tqdm
+
+    coco_dir = eval_dir / "coco"
+    val_dir = eval_dir / "val2014"
+    coco_dir.mkdir(parents=True, exist_ok=True)
+    val_dir.mkdir(parents=True, exist_ok=True)
+
+    question_jsonl = eval_dir / "llava_pope_test.jsonl"
+    if question_jsonl.exists() and all((coco_dir / f"coco_pope_{s}.json").exists() for s in POPE_SPLITS):
+        with open(question_jsonl, "r", encoding="utf-8") as f:
+            existing = [json.loads(line) for line in f if line.strip()]
+        unique_imgs = sorted({q["image"] for q in existing})
+        if len(existing) >= 9000 and all(_verify_image(val_dir / img) for img in unique_imgs):
+            print(f"[prepare] POPE-AOKVQA already prepared ({len(existing)} Qs, {len(unique_imgs)} images) at {eval_dir}")
+            return {
+                "eval_dir": str(eval_dir),
+                "question_file": str(question_jsonl),
+                "num_questions": len(existing),
+                "num_images": len(unique_imgs),
+            }
+
+    print("[prepare] Loading POPE-AOKVQA from Hugging Face (chamber111/POPE-AOKVQA, config='Full')...")
+    ds = load_dataset("chamber111/POPE-AOKVQA", "Full")
+    seen_images = set()
+
+    for split in POPE_SPLITS:
+        split_ds = ds[split]
+        split_file = coco_dir / f"coco_pope_{split}.json"
+        with open(split_file, "w", encoding="utf-8") as out_f:
+            for idx, row in enumerate(tqdm(split_ds, desc=f"POPE-AOKVQA ({split})"), start=1):
+                img_name = str(row.get("image_source") or f"aokvqa_{row.get('id', idx)}.jpg")
+                if not img_name.lower().endswith((".jpg", ".jpeg", ".png")):
+                    img_name = img_name + ".jpg"
+                if img_name not in seen_images:
+                    img_path = val_dir / img_name
+                    if not _verify_image(img_path):
+                        img = row["image"]
+                        if img.mode != "RGB":
+                            img = img.convert("RGB")
+                        img.save(img_path)
+                    seen_images.add(img_name)
+
+                label = str(row.get("answer", "")).strip().lower()
+                label = "no" if label in ("no", "0", "false") else "yes"
+                rec = {
+                    "question_id": int(row.get("question_id", idx)),
+                    "image": img_name,
+                    "text": str(row.get("question", "")).strip(),
+                    "label": label,
+                }
+                out_f.write(json.dumps(rec) + "\n")
+
+    questions = build_llava_pope_questions(coco_dir, question_jsonl)
+    print(f"[prepare] Built POPE-AOKVQA {question_jsonl} ({len(questions)} questions across {len(seen_images)} images).")
+    return {
+        "eval_dir": str(eval_dir),
+        "question_file": str(question_jsonl),
+        "num_questions": len(questions),
+        "num_images": len(seen_images),
+    }
+
+
 def download_one_checkpoint(ckpt_name: str, drive_ckpt_path: Path, local_ckpt_dir: Path) -> Path:
     """Copy a registered checkpoint from mounted Drive if available, else download via gdown."""
     if ckpt_name not in CHECKPOINT_REGISTRY:
@@ -677,6 +742,7 @@ def run_pope_eval(
         "model_path": str(model_path),
         "model_base": model_base,
         "untrained": untrained,
+        "use_cache": use_cache,
         "precision": prec_desc,
         "conv_mode": conv_mode,
         "max_samples_per_split": max_samples_per_split,
@@ -819,6 +885,13 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--eval_dir", type=Path, default=Path("/content/eval/pope"))
     parser.add_argument(
+        "--dataset",
+        type=str,
+        default="coco",
+        choices=["coco", "aokvqa"],
+        help="POPE dataset variant for --action prepare (coco or aokvqa).",
+    )
+    parser.add_argument(
         "--ckpt_name",
         type=str,
         default="all",
@@ -868,10 +941,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max_new_tokens", type=int, default=16)
     parser.add_argument("--save_every", type=int, default=100)
     parser.add_argument("--label", type=str, default=None)
-    parser.add_argument("--use_cache", dest="use_cache", action="store_true", default=False,
-                        help="Enable KV cache during generation (disabled by default to avoid transformers 5.x token-2+ corruption).")
-    parser.add_argument("--no_use_cache", dest="use_cache", action="store_false",
-                        help="Disable KV cache during generation (default).")
+    parser.add_argument(
+        "--use_cache",
+        action="store_true",
+        help="Enable KV caching during generate() (disabled by default to avoid transformers 5.x cache bugs).",
+    )
     return parser.parse_args()
 
 
@@ -879,7 +953,10 @@ def main() -> None:
     args = parse_args()
 
     if args.action == "prepare":
-        prepare_pope_data(args.eval_dir)
+        if args.dataset == "aokvqa":
+            prepare_pope_aokvqa_data(args.eval_dir)
+        else:
+            prepare_pope_data(args.eval_dir)
     elif args.action == "download_ckpt":
         download_checkpoint(
             ckpt_name=args.ckpt_name,
@@ -1025,7 +1102,6 @@ def main() -> None:
                 save_every=args.save_every,
                 label=spec["name"],
                 untrained=spec["untrained"],
-                use_cache=args.use_cache,
             )
             evaluated_models.append(res)
             extra_sync.extend([spec["metrics"], spec["answers"]])
