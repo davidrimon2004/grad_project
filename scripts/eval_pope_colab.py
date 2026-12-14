@@ -522,6 +522,7 @@ def run_pope_eval(
     label: Optional[str] = None,
     untrained: bool = False,
     zero_gate: bool = False,
+    use_cache: bool = False,
 ) -> Dict[str, Any]:
     """Run POPE inference (with resume support) and compute exact metrics."""
     import torch
@@ -572,7 +573,7 @@ def run_pope_eval(
             torch.manual_seed(42)
             if torch.cuda.is_available():
                 torch.cuda.manual_seed_all(42)
-        print(f"[eval] Loading model='{model_path}' (base={model_base}, untrained={untrained}, zero_gate={zero_gate}) in {prec_desc}...")
+        print(f"[eval] Loading model='{model_path}' (base={model_base}, untrained={untrained}, zero_gate={zero_gate}, use_cache={use_cache}) in {prec_desc}...")
         tokenizer, model, processor, _ = load_pretrained_model(
             model_path=model_path,
             model_base=model_base,
@@ -583,7 +584,7 @@ def run_pope_eval(
             load_mm_projector=not untrained,
             zero_early_fusion_gate=zero_gate,
         )
-        model.config.use_cache = True
+        model.config.use_cache = use_cache
         if getattr(model, "generation_config", None) is not None:
             model.generation_config.max_length = None
         model.eval()
@@ -629,7 +630,7 @@ def run_pope_eval(
                         do_sample=False,
                         num_beams=1,
                         max_new_tokens=max_new_tokens,
-                        use_cache=True,
+                        use_cache=use_cache,
                     )
 
                 in_len = input_ids.shape[1]
@@ -867,6 +868,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max_new_tokens", type=int, default=16)
     parser.add_argument("--save_every", type=int, default=100)
     parser.add_argument("--label", type=str, default=None)
+    parser.add_argument("--use_cache", dest="use_cache", action="store_true", default=False,
+                        help="Enable KV cache during generation (disabled by default to avoid transformers 5.x token-2+ corruption).")
+    parser.add_argument("--no_use_cache", dest="use_cache", action="store_false",
+                        help="Disable KV cache during generation (default).")
     return parser.parse_args()
 
 
@@ -909,6 +914,7 @@ def main() -> None:
             label=args.label,
             untrained=args.untrained,
             zero_gate=args.zero_gate,
+            use_cache=args.use_cache,
         )
         if args.drive_output_dir is not None:
             drive_root = Path("/content/drive/MyDrive")
@@ -1019,6 +1025,7 @@ def main() -> None:
                 save_every=args.save_every,
                 label=spec["name"],
                 untrained=spec["untrained"],
+                use_cache=args.use_cache,
             )
             evaluated_models.append(res)
             extra_sync.extend([spec["metrics"], spec["answers"]])
