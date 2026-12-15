@@ -623,9 +623,15 @@ class LlavaMetaForCausalLM(ABC):
                 cur_input_embeds_1 = self.get_model().embed_tokens(cur_input_ids)
                 if torch.is_grad_enabled() and cur_input_embeds_1.shape[0] > 0 and cur_image_features.shape[0] > 0:
                     # Zero-effect dummy pass so ZeRO-3 all-gathers and backward hooks for
-                    # early_fusion_* stay synchronized across ranks holding text-only samples.
+                    # early_fusion_* and mm_projector stay synchronized across ranks holding text-only samples.
+                    # Use zero-scaled scalar addition instead of [0:0] concat so [:max_len] truncation
+                    # or 0-row SliceBackward cannot skip out_proj.bias in ZeRO-3 backward tracing.
                     dummy_fused = self.cross_attention_fuse(cur_input_embeds_1[:1], cur_image_features[:1])
-                    cur_input_embeds = torch.cat([cur_input_embeds_1, cur_image_features[0:0], dummy_fused[0:0]], dim=0)
+                    zero_anchor = (
+                        dummy_fused.sum().to(cur_input_embeds_1.dtype)
+                        + cur_image_features.sum().to(cur_input_embeds_1.dtype)
+                    ) * 0.0
+                    cur_input_embeds = cur_input_embeds_1 + zero_anchor
                 else:
                     cur_input_embeds = torch.cat([cur_input_embeds_1, cur_image_features[0:0]], dim=0)
                 new_input_embeds.append(cur_input_embeds)
@@ -672,7 +678,10 @@ class LlavaMetaForCausalLM(ABC):
                 elif torch.is_grad_enabled() and all_visual.shape[0] > 0:
                     # Edge case: image-only sequence with 0 text tokens; keep ZeRO-3 in lockstep
                     dummy_fused = self.cross_attention_fuse(all_visual[:1].detach(), all_visual[:1])
-                    cur_new_input_embeds.append(dummy_fused[0:0])
+                    cur_new_input_embeds[1] = (
+                        cur_new_input_embeds[1]
+                        + dummy_fused.sum().to(cur_new_input_embeds[1].dtype) * 0.0
+                    )
             # --------------------------------------------------------------------------------
 
             cur_new_input_embeds = torch.cat(cur_new_input_embeds)
