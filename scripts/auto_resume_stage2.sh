@@ -23,7 +23,7 @@ PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 BOOT_LOG="$HOME/stage2_boot_resume.log"
 HDD_LOG_DIR="/home/aitech/hdd/finetune_logs"
 CACHE_OUT="${CACHE_OUT:-/home/aitech/hdd/videollava_embeddings}"
-OUTPUT_DIR="${OUTPUT_DIR:-${PROJECT_ROOT}/checkpoints/videollava-7b-lora}"
+OUTPUT_DIR="${OUTPUT_DIR:-${PROJECT_ROOT}/checkpoints/videollava-7b-lora-stable}"
 PRETRAIN_ADAPTER="${PRETRAIN_ADAPTER:-${PROJECT_ROOT}/checkpoints/videollava-7b-pretrain/checkpoint-800/mm_projector.bin}"
 RUN_EVAL="${RUN_EVAL:-1}"
 
@@ -58,7 +58,7 @@ find_existing_stage2_pids() {
     local self_pid="$$"
     ps -eo pid=,args= | awk -v self="$self_pid" '
         $1 == self { next }
-        /workstation_stage2_run\.sh/ && !/status|autostart/ { print $1; next }
+        /workstation_stage2_(run|stable)\.sh/ && !/status|autostart/ { print $1; next }
         /finetune_lora\.sh/ { print $1; next }
         /precompute_hdd_cache\.sh[[:space:]]+finetune/ { print $1; next }
         /precompute_embeddings\.py.*--split[[:space:]]+finetune/ { print $1; next }
@@ -197,7 +197,7 @@ if ! is_stage2_train_done; then
     export OUTPUT_DIR
     export LOG_DIR="${HDD_LOG_DIR}"
 
-    bash "${PROJECT_ROOT}/scripts/workstation_stage2_run.sh" train
+    bash "${PROJECT_ROOT}/scripts/workstation_stage2_stable.sh" train
     RC_TRAIN=$?
     if [ "${RC_TRAIN}" -ne 0 ]; then
         log "ERROR: Stage 2 LoRA training exited with code ${RC_TRAIN}. Exiting for systemd retry."
@@ -214,7 +214,7 @@ fi
 # 8. Phase 3: Paired ablation eval (Full vs --zero_gate)
 if [ "${RUN_EVAL}" = "1" ] && [ ! -f "${OUTPUT_DIR}/eval_completed.flag" ]; then
     log "Phase 3: Running Stage 2 paired ablation eval on ${OUTPUT_DIR}..."
-    bash "${PROJECT_ROOT}/scripts/workstation_stage2_run.sh" eval "${OUTPUT_DIR}" "stage2_final"
+    bash "${PROJECT_ROOT}/scripts/workstation_stage2_stable.sh" eval "${OUTPUT_DIR}" "stage2_stable_final"
     RC_EVAL=$?
     if [ "${RC_EVAL}" -ne 0 ]; then
         log "ERROR: Stage 2 eval exited with code ${RC_EVAL}. Exiting for systemd retry."

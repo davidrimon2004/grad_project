@@ -14,7 +14,7 @@ SYSTEMD_USER_DIR="$HOME/.config/systemd/user"
 SERVICE_NAME="videollava-stage2-finetune.service"
 SERVICE_PATH="${SYSTEMD_USER_DIR}/${SERVICE_NAME}"
 
-chmod +x "${AUTO_SCRIPT}" "${SCRIPT_DIR}/workstation_stage2_run.sh" "${SCRIPT_DIR}/v1_5/finetune_lora.sh"
+chmod +x "${AUTO_SCRIPT}" "${SCRIPT_DIR}/workstation_stage2_stable.sh" "${SCRIPT_DIR}/workstation_stage2_run.sh" "${SCRIPT_DIR}/v1_5/finetune_lora.sh"
 
 mkdir -p "${SYSTEMD_USER_DIR}"
 cat > "${SERVICE_PATH}" <<EOF
