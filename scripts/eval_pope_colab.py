@@ -530,11 +530,12 @@ def compute_pope_metrics(
     questions: List[Dict[str, Any]],
     coco_dir: Path,
     max_samples_per_split: int = 0,
+    splits: Tuple[str, ...] = POPE_SPLITS,
 ) -> Dict[str, Any]:
     """Score answers split-by-split against coco_pope_{split}.json in exact question order."""
     split_metrics: Dict[str, Dict[str, Any]] = {}
 
-    for split in POPE_SPLITS:
+    for split in splits:
         split_questions = [q for q in questions if q["category"] == split]
         if max_samples_per_split > 0:
             split_questions = split_questions[:max_samples_per_split]
@@ -555,17 +556,22 @@ def compute_pope_metrics(
 
     macro = {}
     for metric_key in ("accuracy", "precision", "recall", "f1", "yes_ratio"):
-        macro[metric_key] = sum(split_metrics[s][metric_key] for s in POPE_SPLITS) / len(POPE_SPLITS)
+        macro[metric_key] = sum(split_metrics[s][metric_key] for s in splits) / len(splits)
 
     return {"splits": split_metrics, "macro_avg": macro}
 
 
-def select_eval_questions(questions: List[Dict[str, Any]], max_samples_per_split: int) -> List[Dict[str, Any]]:
+def select_eval_questions(
+    questions: List[Dict[str, Any]],
+    max_samples_per_split: int,
+    splits: Tuple[str, ...] = POPE_SPLITS,
+) -> List[Dict[str, Any]]:
+    filtered = [q for q in questions if q["category"] in splits]
     if max_samples_per_split <= 0:
-        return questions
+        return filtered
     selected: List[Dict[str, Any]] = []
-    counts = {s: 0 for s in POPE_SPLITS}
-    for q in questions:
+    counts = {s: 0 for s in splits}
+    for q in filtered:
         cat = q["category"]
         if cat in counts and counts[cat] < max_samples_per_split:
             selected.append(q)
@@ -588,6 +594,8 @@ def run_pope_eval(
     untrained: bool = False,
     zero_gate: bool = False,
     use_cache: bool = False,
+    no_prompt_suffix: bool = False,
+    splits: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Run POPE inference (with resume support) and compute exact metrics."""
     import torch
@@ -612,9 +620,10 @@ def run_pope_eval(
     if not question_file.exists():
         raise FileNotFoundError(f"Missing {question_file}. Run --action prepare first.")
 
+    active_splits = tuple(splits) if splits else POPE_SPLITS
     with open(question_file, "r", encoding="utf-8") as f:
         all_questions = [json.loads(line) for line in f if line.strip()]
-    questions = select_eval_questions(all_questions, max_samples_per_split)
+    questions = select_eval_questions(all_questions, max_samples_per_split, splits=active_splits)
 
     answers_by_qid: Dict[int, Dict[str, Any]] = {}
     if answers_file.exists():
@@ -666,6 +675,8 @@ def run_pope_eval(
             for idx, line in enumerate(tqdm(pending, desc=f"POPE ({run_label})"), start=1):
                 qid = line["question_id"]
                 qs = line["text"]
+                if no_prompt_suffix:
+                    qs = qs.replace(POPE_PROMPT_SUFFIX, "").replace(POPE_PROMPT_SUFFIX.strip(), "").strip()
                 if getattr(model.config, "mm_use_im_start_end", False):
                     qs_prompt = DEFAULT_IM_START_TOKEN + DEFAULT_IMAGE_TOKEN + DEFAULT_IM_END_TOKEN + "\n" + qs
                 else:
@@ -736,6 +747,7 @@ def run_pope_eval(
         questions=questions,
         coco_dir=coco_dir,
         max_samples_per_split=max_samples_per_split,
+        splits=active_splits,
     )
     payload = {
         "label": run_label,
@@ -743,6 +755,8 @@ def run_pope_eval(
         "model_base": model_base,
         "untrained": untrained,
         "use_cache": use_cache,
+        "no_prompt_suffix": no_prompt_suffix,
+        "splits_evaluated": list(active_splits),
         "precision": prec_desc,
         "conv_mode": conv_mode,
         "max_samples_per_split": max_samples_per_split,
@@ -754,7 +768,7 @@ def run_pope_eval(
         json.dump(payload, f, indent=2)
 
     print(f"\n=== POPE Results: {run_label} ===")
-    for split in POPE_SPLITS:
+    for split in active_splits:
         s = metrics["splits"][split]
         print(
             f"  {split:12s} | Acc: {s['accuracy']*100:6.2f}% | Prec: {s['precision']*100:6.2f}% | "
@@ -829,7 +843,8 @@ def generate_comparison_report(
         ]
     )
 
-    for split in POPE_SPLITS:
+    common_splits = [s for s in POPE_SPLITS if all(s in m.get("splits", {}) for m in models)]
+    for split in common_splits:
         ref_f1 = models[0]["splits"][split]["f1"]
         for idx, (name, mdl) in enumerate(zip(resolved_names, models)):
             s = mdl["splits"][split]
@@ -946,6 +961,19 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Enable KV caching during generate() (disabled by default to avoid transformers 5.x cache bugs).",
     )
+    parser.add_argument(
+        "--no_prompt_suffix",
+        action="store_true",
+        help="Omit LLaVA's 'Answer the question using a single word or phrase.' suffix (matches VisAlign Table 1 free-form prompting).",
+    )
+    parser.add_argument(
+        "--splits",
+        type=str,
+        nargs="+",
+        choices=list(POPE_SPLITS),
+        default=None,
+        help="Subset of POPE splits to evaluate (e.g., --splits adversarial for VisAlign Table 1).",
+    )
     return parser.parse_args()
 
 
@@ -992,6 +1020,8 @@ def main() -> None:
             untrained=args.untrained,
             zero_gate=args.zero_gate,
             use_cache=args.use_cache,
+            no_prompt_suffix=args.no_prompt_suffix,
+            splits=args.splits,
         )
         if args.drive_output_dir is not None:
             drive_root = Path("/content/drive/MyDrive")
