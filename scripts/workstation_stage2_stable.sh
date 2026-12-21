@@ -52,6 +52,10 @@ REQUIRE_EARLY_FUSION_WEIGHTS="${REQUIRE_EARLY_FUSION_WEIGHTS:-True}"
 DIVERGE_GUARD="${DIVERGE_GUARD:-1}"
 DIVERGE_RATIO="${DIVERGE_RATIO:-2.0}"
 GDRIVE_AUTO_UPLOAD="${GDRIVE_AUTO_UPLOAD:-1}"
+AUTO_RESUME_ON_CRASH="${AUTO_RESUME_ON_CRASH:-1}"
+MAX_AUTO_RETRIES="${MAX_AUTO_RETRIES:-20}"
+MAX_CONSECUTIVE_NO_PROGRESS="${MAX_CONSECUTIVE_NO_PROGRESS:-2}"
+RETRY_SLEEP_SECS="${RETRY_SLEEP_SECS:-20}"
 
 TRAIN_LOG="${LOG_DIR}/finetune_lora_stable.log"
 STATUS_FILE="${STATUS_FILE:-${LOG_DIR}/finetune_lora_stable_status.txt}"
@@ -126,6 +130,22 @@ ensure_gdrive_watcher() {
     fi
 }
 
+latest_ckpt_step() {
+    local max_step=0
+    local d base num
+    if [ -d "${OUTPUT_DIR}" ]; then
+        for d in "${OUTPUT_DIR}"/checkpoint-*; do
+            [ -d "${d}" ] || continue
+            base="$(basename "${d}")"
+            num="${base#checkpoint-}"
+            if [[ "${num}" =~ ^[0-9]+$ ]] && [ "${num}" -gt "${max_step}" ]; then
+                max_step="${num}"
+            fi
+        done
+    fi
+    echo "${max_step}"
+}
+
 do_train() {
     if pgrep -f "videollava/train/train_mem\.py" >/dev/null 2>&1; then
         echo "[ERROR] Another videollava/train/train_mem.py process is already running:" >&2
@@ -198,15 +218,69 @@ do_train() {
     echo "   WARMUP_RATIO:      ${WARMUP_RATIO}"
     echo "   SAVE / MILESTONE:  every ${SAVE_STEPS} / every ${ARCHIVE_MILESTONE_EVERY}"
     echo "   DIVERGE_GUARD:     ${DIVERGE_GUARD} (ratio=${DIVERGE_RATIO})"
+    echo "   AUTO_RESUME:       ${AUTO_RESUME_ON_CRASH} (max=${MAX_AUTO_RETRIES}, no_prog_cap=${MAX_CONSECUTIVE_NO_PROGRESS})"
     echo "   TRAIN_LOG:         ${TRAIN_LOG}"
     echo "   STATUS_FILE:       ${STATUS_FILE}"
     echo "============================================================"
 
-    bash "${PROJECT_ROOT}/scripts/v1_5/finetune_lora.sh" \
-        2>&1 | tee -a "${TRAIN_LOG}"
-    if [ -f "${OUTPUT_DIR}/non_lora_trainables.bin" ]; then
-        date > "${OUTPUT_DIR}/completed.flag"
-    fi
+    local total_retries=0
+    local no_progress_retries=0
+    local rc=0
+    local step_before=0
+    local step_after=0
+
+    while true; do
+        step_before="$(latest_ckpt_step)"
+
+        set +e
+        bash "${PROJECT_ROOT}/scripts/v1_5/finetune_lora.sh" \
+            2>&1 | tee -a "${TRAIN_LOG}"
+        rc="${PIPESTATUS[0]}"
+        set -e
+
+        if [ "${rc}" -eq 0 ]; then
+            if [ -f "${OUTPUT_DIR}/non_lora_trainables.bin" ]; then
+                date > "${OUTPUT_DIR}/completed.flag"
+            fi
+            break
+        fi
+
+        if [ -f "${OUTPUT_DIR}/completed.flag" ]; then
+            break
+        fi
+
+        if [ "${AUTO_RESUME_ON_CRASH}" != "1" ]; then
+            echo "[AutoResume] Disabled (AUTO_RESUME_ON_CRASH=${AUTO_RESUME_ON_CRASH}); exiting with rc=${rc}." | tee -a "${TRAIN_LOG}"
+            exit "${rc}"
+        fi
+
+        if [ -f "${TRAIN_LOG}" ] && tail -n 40 "${TRAIN_LOG}" | grep -q "DIVERGE_GUARD"; then
+            echo "[AutoResume] Halting: DIVERGE_GUARD triggered in recent log (rc=${rc})." | tee -a "${TRAIN_LOG}"
+            exit "${rc}"
+        fi
+
+        step_after="$(latest_ckpt_step)"
+        if [ "${step_after}" -gt "${step_before}" ]; then
+            no_progress_retries=0
+        else
+            no_progress_retries=$((no_progress_retries + 1))
+            if [ "${no_progress_retries}" -gt "${MAX_CONSECUTIVE_NO_PROGRESS}" ]; then
+                echo "[AutoResume] Halting: ${no_progress_retries} consecutive crashes without advancing past checkpoint-${step_after} (rc=${rc})." | tee -a "${TRAIN_LOG}"
+                exit "${rc}"
+            fi
+        fi
+
+        total_retries=$((total_retries + 1))
+        if [ "${total_retries}" -gt "${MAX_AUTO_RETRIES}" ]; then
+            echo "[AutoResume] Halting: reached MAX_AUTO_RETRIES=${MAX_AUTO_RETRIES} (last checkpoint-${step_after}, rc=${rc})." | tee -a "${TRAIN_LOG}"
+            exit "${rc}"
+        fi
+
+        echo "[AutoResume] Training exited with rc=${rc} (latest checkpoint-${step_after}). Cleaning up and auto-resuming in ${RETRY_SLEEP_SECS}s (retry ${total_retries}/${MAX_AUTO_RETRIES}, no-progress ${no_progress_retries}/${MAX_CONSECUTIVE_NO_PROGRESS})..." | tee -a "${TRAIN_LOG}"
+        pkill -f "videollava/train/train_mem\.py" >/dev/null 2>&1 || true
+        sleep "${RETRY_SLEEP_SECS}"
+        ensure_gdrive_watcher
+    done
 }
 
 do_eval() {
@@ -239,7 +313,7 @@ do_status() {
     fi
     echo "=== Recent Stabilized Stage 2 Highlights (${TRAIN_LOG}) ==="
     if [ -f "${TRAIN_LOG}" ]; then
-        grep -E "Loaded early_fusion|Image cache active|\[STEP |\[Milestone\]|\[Optimizer\]|DIVERGE_GUARD" "${TRAIN_LOG}" | tail -n 20 || true
+        grep -E "Loaded early_fusion|Image cache active|\[STEP |\[Milestone\]|\[Optimizer\]|DIVERGE_GUARD|\[AutoResume\]" "${TRAIN_LOG}" | tail -n 20 || true
     else
         echo "  (no finetune_lora_stable.log yet)"
     fi
