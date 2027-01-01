@@ -567,7 +567,7 @@ class LlavaMetaForCausalLM(ABC):
             for i, pos in enumerate(raw_video_idx):
                 t = video_features_minibatch[i].shape[0]
                 tmp_image_features[pos] = [video_features_minibatch[i][j] for j in range(t)]
-        elif video_tower is not None and not use_embed_cache:
+        elif video_tower is not None and getattr(video_tower, 'is_loaded', False) and not use_embed_cache:
             # Same as above, for ranks whose batch has no video.
             _ = self.encode_videos(
                 torch.zeros(1, 3, 8, 224, 224, device=self.device, dtype=torch.float32)
