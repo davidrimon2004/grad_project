@@ -1467,6 +1467,17 @@ def train():
             _mod = getattr(model.get_model(), _name, None)
             if _mod is not None:
                 _mod.to(dtype=compute_dtype)
+        # from_pretrained() runs _init_weights() on MISSING early_fusion_* keys,
+        # overwriting the zero-init of early_fusion_gate_linear with N(0, 0.02)
+        # (norm ~1.83), which injects random noise at step 0 (loss ~8.3 vs ~1.0).
+        # Re-zero the gate when starting fresh (no pretrain_mm_mlp_adapter loaded).
+        if model_args.pretrain_mm_mlp_adapter is None:
+            _gate = getattr(model.get_model(), "early_fusion_gate_linear", None)
+            if _gate is not None:
+                torch.nn.init.zeros_(_gate.weight)
+                if _gate.bias is not None:
+                    torch.nn.init.zeros_(_gate.bias)
+                rank0_print("[INFO] Re-zeroed early_fusion_gate_linear for fresh init.")
         if model_args.image_tower is not None:
             image_tower = model.get_image_tower()
             image_tower.to(dtype=torch.bfloat16 if training_args.bf16 else torch.float16, device=training_args.device)
