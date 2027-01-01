@@ -609,6 +609,12 @@ def preprocess_v1(
 
     # Mask targets
     sep = conv.sep + conv.roles[1] + ": "
+    # Detect whether standalone tokenization of subsequent rounds adds a spurious
+    # leading token (e.g. SentencePiece space 29871 in transformers >= 4.34 / v5).
+    _probe_a = tokenizer("A" + conv.sep2).input_ids
+    _probe_b = tokenizer(conv.roles[0] + ":").input_ids
+    _probe_ab = tokenizer("A" + conv.sep2 + conv.roles[0] + ":").input_ids
+    _round_delta = max(0, (len(_probe_b) - 1) - (len(_probe_ab) - len(_probe_a)))
     for conversation, target in zip(conversations, targets):
         total_len = int(target.ne(tokenizer.pad_token_id).sum())
 
@@ -630,6 +636,10 @@ def preprocess_v1(
             else:
                 round_len = len(tokenizer(rou).input_ids)
                 instruction_len = len(tokenizer(parts[0]).input_ids) - 2
+
+            if i != 0 and _round_delta:
+                round_len -= _round_delta
+                instruction_len -= _round_delta
 
             target[cur_len : cur_len + instruction_len] = IGNORE_INDEX
 
